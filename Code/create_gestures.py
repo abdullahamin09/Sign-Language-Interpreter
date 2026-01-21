@@ -25,25 +25,54 @@ def create_folder(folder_name):
 
 def store_in_db(g_id, g_name):
 	conn = sqlite3.connect("gesture_db.db")
-	cmd = "INSERT INTO gesture (g_id, g_name) VALUES (%s, \'%s\')" % (g_id, g_name)
+	cur = conn.cursor()
+
+	# If user leaves g_id blank, let SQLite autoincrement the primary key
+	if str(g_id).strip() == "":
+		cur.execute("INSERT INTO gesture (g_name) VALUES (?)", (g_name,))
+		conn.commit()
+		conn.close()
+		return
+
+	# Require integer g_id when provided
 	try:
-		conn.execute(cmd)
-	except sqlite3.IntegrityError:
+		gid = int(g_id)
+	except ValueError:
+		print("g_id must be an integer or blank for auto-assignment.")
+		conn.close()
+		return
+
+	# Check if g_id already exists
+	cur.execute("SELECT g_id FROM gesture WHERE g_id = ?", (gid,))
+	row = cur.fetchone()
+	if row:
 		choice = input("g_id already exists. Want to change the record? (y/n): ")
 		if choice.lower() == 'y':
-			cmd = "UPDATE gesture SET g_name = \'%s\' WHERE g_id = %s" % (g_name, g_id)
-			conn.execute(cmd)
+			cur.execute("UPDATE gesture SET g_name = ? WHERE g_id = ?", (g_name, gid))
+			conn.commit()
 		else:
 			print("Doing nothing...")
-			return
-	conn.commit()
+	else:
+		cur.execute("INSERT INTO gesture (g_id, g_name) VALUES (?, ?)", (gid, g_name))
+		conn.commit()
+
+	conn.close()
 	
 def store_images(g_id):
 	total_pics = 1200
 	hist = get_hand_hist()
-	cam = cv2.VideoCapture(1)
-	if cam.read()[0]==False:
-		cam = cv2.VideoCapture(0)
+	# Open the first available camera (try indices 0..3)
+	cam = None
+	for idx in range(0, 4):
+		try_cam = cv2.VideoCapture(idx)
+		if try_cam is not None and try_cam.isOpened():
+			cam = try_cam
+			break
+		else:
+			try_cam.release()
+	if cam is None or not cam.isOpened():
+		print("No camera found. Exiting capture.")
+		return
 	x, y, w, h = 300, 100, 300, 300
 
 	create_folder("gestures/"+str(g_id))
@@ -64,11 +93,17 @@ def store_images(g_id):
 		thresh = cv2.merge((thresh,thresh,thresh))
 		thresh = cv2.cvtColor(thresh, cv2.COLOR_BGR2GRAY)
 		thresh = thresh[y:y+h, x:x+w]
-		contours = cv2.findContours(thresh.copy(), cv2.RETR_TREE, cv2.CHAIN_APPROX_NONE)[1]
+		# Find contours in a way that's compatible across OpenCV versions
+		cnts = cv2.findContours(thresh.copy(), cv2.RETR_TREE, cv2.CHAIN_APPROX_NONE)
+		contours = cnts[-2] if len(cnts) >= 2 else []
 
-		if len(contours) > 0:
-			contour = max(contours, key = cv2.contourArea)
-			if cv2.contourArea(contour) > 10000 and frames > 50:
+		if contours and len(contours) > 0:
+			# ensure contour elements are valid arrays before using contourArea
+			try:
+				contour = max(contours, key = cv2.contourArea)
+			except Exception:
+				contour = None
+			if contour is not None and cv2.contourArea(contour) > 10000 and frames > 50:
 				x1, y1, w1, h1 = cv2.boundingRect(contour)
 				pic_no += 1
 				save_img = thresh[y1:y1+h1, x1:x1+w1]
